@@ -1,45 +1,55 @@
-# Linux Backup Tool
+Linux Backup & Crypto Tool (BackCrypt)
 
-A simple, configurable Linux backup script that creates compressed archives of selected folders and optionally uploads them to Google Drive.
+A configurable Linux backup and encryption tool with both CLI and GUI (Tkinter) interface.
 
-## Features
+Supports backup, compression, encryption, and optional cloud upload.
 
-* Backup multiple source directories
-* Compression support (`gz`, `xz`, `zst`)
-* Local backup storage
-* Optional upload to Google Drive via rclone
-* Config-driven setup
-* Retention policy for old backups
-
----
-
-## Requirements
-
-* Bash (Linux)
-* tar
-* rclone
+🚀 Features
+📦 Backup
+Backup multiple source directories
+Compression support: gz, xz, zst
+Local backup storage
+Optional upload to Google Drive via rclone
+Retention policy (auto-delete old backups)
+Config-driven setup
+🔐 Encryption / Decryption
+Encrypt single file or entire folder
+Recursive file processing
+AES-256 encryption via GPG
+Optional deletion of original files
+Skip already encrypted files (*.gpg)
+🖥️ GUI (Tkinter)
+Folder/file selection
+Password input (hidden)
+Real-time execution log
+Backup + Encrypt + Decrypt buttons
+Config file generation
+⚙️ CLI
+Unified script with actions:
+backup
+encrypt
+decrypt
+📋 Requirements
+Linux
+Bash
+Python 3 (for GUI)
+tar
+gpg
+rclone (optional)
 
 Install dependencies (Ubuntu/Debian):
 
-```bash
 sudo apt update
-sudo apt install tar rclone
-```
+sudo apt install tar gpg rclone python3
+⚙️ Configuration
 
----
+Create config file:
 
-## Configuration
+cp backcrypt.conf.example backcrypt.conf
 
-Copy the example config file:
+Example:
 
-```bash
-cp backup.conf.example backup.conf
-```
-
-Edit `backup.conf`:
-
-```bash
-SOURCE_DIRS=(
+BACKUP_SOURCE_DIRS=(
   "/home/user/Documents"
   "/home/user/Projects"
 )
@@ -53,121 +63,53 @@ RCLONE_REMOTE_DIR="LinuxBackups"
 UPLOAD_TO_GDRIVE=true
 
 COMPRESSION="gz"
-
 RETENTION_DAYS=14
-```
 
----
+CRYPT_DELETE_ORIGINAL=true
 
-## Google Drive Setup
+⚠️ Note:
 
-Configure rclone:
-
-```bash
+CRYPT_TARGET is NOT stored in config anymore
+It is provided dynamically (CLI or GUI)
+☁️ Google Drive Setup
 rclone config
-```
-
-* Create a new remote (e.g. `gdrive`)
-* Select `drive` as storage type
-* Follow authentication steps
 
 Test:
 
-```bash
 rclone lsd gdrive:
-```
+🧪 Usage (CLI)
+Backup
+./backcrypt.sh backcrypt.conf backup
+Encrypt
+./backcrypt.sh backcrypt.conf encrypt /path/to/file_or_folder
+Decrypt
+./backcrypt.sh backcrypt.conf decrypt /path/to/file_or_folder
+🖥️ Usage (GUI)
 
----
+Run:
 
-## Usage
+python3 backcrypt_ui.py
 
-Make the script executable:
+Features:
 
-```bash
-chmod +x backup.sh
-```
-
-Run backup:
-
-```bash
-./backup.sh backup.conf
-```
-
-Or use default config:
-
-```bash
-./backup.sh
-```
-
----
-
-## Output
-
-Backups are stored as compressed archives:
-
-```
+Select backup folders
+Select crypto target (file/folder)
+Enter password
+Run actions with buttons
+Live log output
+📂 Output
+Backup:
 backup_<hostname>_<timestamp>.tar.gz
-```
+Encryption:
+file.txt → file.txt.gpg
+Decryption:
+file.txt.gpg → file.txt
+🔐 Security Notes
+Password is passed via environment variable (runtime only)
+Not persisted in config
+For higher security consider:
+stdin password passing
+GPG key-based encryption
+rclone crypt remote
 
-Example:
-
-```
-backup_myhost_2026-04-20_14-30-00.tar.gz
-```
-
----
-
-## Restore
-
-Extract a backup:
-
-```bash
-tar -xzf backup.tar.gz -C /restore/path
-```
-
----
-
-## Retention
-
-Old backups are automatically deleted based on:
-
-```bash
-RETENTION_DAYS=14
-```
-
----
-
-## Notes
-
-* Do NOT commit `backup.conf` (contains local paths)
-* Use `.gitignore` to exclude:
-
-  * logs/
-  * *.tar.gz
-  * backup.conf
-
----
-
-## Security (Recommended)
-
-For cloud backups, consider:
-
-* rclone crypt (encrypted remote)
-* GPG encryption
-
----
-
-## Future Improvements
-
-* Exclude patterns in config
-* Logging to file
-* Incremental backups
-* Restore command
-* Systemd timer integration
-* Encryption support
-
----
-
-## License
-
-MIT License (or your preferred license)
+Licens: MIT
