@@ -1,86 +1,197 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ====== CONFIG BETÖLTÉS ======
-CONFIG_FILE="${1:-./backup.conf}"
+# Load config file
+CONFIG_FILE="${1:-./backcrypt.conf}"
+# Default :backup
+ACTION="${2:-backup}"
+CRYPT_TARGET="${3:-}"
 
 if [[ ! -f "$CONFIG_FILE" ]]; then
-  echo "Hiba: config file nem található: $CONFIG_FILE"
+  echo "Error: config file missing: $CONFIG_FILE"
   exit 1
 fi
 
-# betöltjük
 source "$CONFIG_FILE"
 
-# ====== VALIDÁCIÓ ======
-: "${SOURCE_DIRS:?SOURCE_DIRS nincs beállítva}"
-: "${LOCAL_BACKUP_DIR:?LOCAL_BACKUP_DIR nincs beállítva}"
+# ================= BACKUP =================
+run_backup() {
+  echo "Backup start..."
 
-# ====== IDŐ ======
-TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
-HOSTNAME_SHORT="$(hostname -s)"
+  : "${BACKUP_SOURCE_DIRS:?BACKUP_SOURCE_DIRS not set}"
+  : "${LOCAL_BACKUP_DIR:?LOCAL_BACKUP_DIR not set}"
 
-mkdir -p "$LOCAL_BACKUP_DIR"
+  local timestamp hostname_short ext archive_name archive_path
+  timestamp="$(date '+%Y-%m-%d_%H-%M-%S')"
+  hostname_short="$(hostname -s)"
 
-# ====== TÖMÖRÍTÉS ======
-case "$COMPRESSION" in
-  gz)
-    EXT="tar.gz"
-    TAR_OPTS=(-czf)
+  mkdir -p "$LOCAL_BACKUP_DIR"
+
+  case "${COMPRESSION:-gz}" in
+    gz)  ext="tar.gz";  TAR_OPTS=(-czf) ;;
+    xz)  ext="tar.xz";  TAR_OPTS=(-cJf) ;;
+    zst) ext="tar.zst"; TAR_OPTS=(--zstd -cf) ;;
+    *) echo "Unknown compression type: $COMPRESSION"; exit 1 ;;
+  esac
+
+  archive_name="${ARCHIVE_PREFIX:-backup}_${hostname_short}_${timestamp}.${ext}"
+  archive_path="${LOCAL_BACKUP_DIR}/${archive_name}"
+# Recursive file list of root folder
+  local valid_sources=()
+  for dir in "${BACKUP_SOURCE_DIRS[@]}"; do
+    if [[ -d "$dir" ]]; then
+      valid_sources+=("$dir")
+    else
+      echo "WARNING: Folder does not exist: $dir"
+    fi
+  done
+
+  if [[ ${#valid_sources[@]} -eq 0 ]]; then
+    echo "No valid source folders"
+    exit 1
+  fi
+# Compress
+  tar "${TAR_OPTS[@]}" "$archive_path" "${valid_sources[@]}"
+  echo "Local backup ready: $archive_path"
+# Upload to Google Drive with rclone
+  if [[ "${UPLOAD_TO_GDRIVE:-false}" == true ]]; then
+    echo "Uploading to Google Drive..."
+    rclone copyto "$archive_path" "${RCLONE_REMOTE}:${RCLONE_REMOTE_DIR}/${archive_name}"
+    echo "Remote upload ready"
+  fi
+# Delete old backups
+  find "$LOCAL_BACKUP_DIR" \
+    -type f \
+    -name "${ARCHIVE_PREFIX:-backup}_*.tar.*" \
+    -mtime +"${RETENTION_DAYS:-14}" \
+    -delete
+
+  echo "Backup finished!"
+}
+
+# ================= ENCRYPT =================
+encrypt_file() {
+# Create encrypted file in same folder
+  local input_file="$1"
+  local output_file="${input_file}.gpg"
+
+  echo "Encrypting: $input_file"
+
+  if [[ -f "$output_file" ]]; then
+    echo "Skipped (already exists): $output_file"
+    return 0
+  fi
+# Execute gpg command with parameters
+  gpg --batch \
+      --yes \
+      --pinentry-mode loopback \
+      --passphrase "$BACKCRYPT_PASSPHRASE" \
+      --symmetric \
+      --cipher-algo AES256 \
+      --output "$output_file" \
+      "$input_file"
+# Remove source file
+  if [[ "${CRYPT_DELETE_ORIGINAL:-true}" == true ]]; then
+    rm -f "$input_file"
+    echo "Original deleted: $input_file"
+  fi
+}
+
+run_encrypt() {
+  echo "Encrypt start..."
+
+  : "${CRYPT_TARGET:?CRYPT_TARGET not set}"
+  : "${BACKCRYPT_PASSPHRASE:?BACKCRYPT_PASSPHRASE not set}"
+
+  if [[ -f "$CRYPT_TARGET" ]]; then
+    encrypt_file "$CRYPT_TARGET"
+  elif [[ -d "$CRYPT_TARGET" ]]; then
+    find "$CRYPT_TARGET" -type f ! -name "*.gpg" -print0 |
+    # Internal Field Separator,not escape
+    while IFS= read -r -d '' file; do
+      encrypt_file "$file"
+    done
+  else
+    echo "Error: CRYPT_TARGET invalid: $CRYPT_TARGET"
+    exit 1
+  fi
+
+  echo "Encrypt finished!"
+}
+
+# ================= DECRYPT =================
+decrypt_file() {
+  local encrypted_file="$1"
+# Selected file is gpg already
+  if [[ "$encrypted_file" != *.gpg ]]; then
+    echo "Skipped (not .gpg): $encrypted_file"
+    return 0
+  fi
+# Remove extension and safely gpg added
+  local output_file="${encrypted_file%.gpg}"
+
+  echo "Decrypting: $encrypted_file"
+
+  # Outpout exists
+  if [[ -f "$output_file" ]]; then
+    echo "Output already exists: $output_file"
+  fi
+
+# Execute gpg command with parameters
+  gpg --batch \
+      --yes \
+      --pinentry-mode loopback \
+      --passphrase "$BACKCRYPT_PASSPHRASE" \
+      --decrypt \
+      --output "$output_file" \
+      "$encrypted_file"
+
+  # Remove gpg sourcefile
+    if [[ "${CRYPT_DELETE_ORIGINAL:-true}" == true ]]; then
+      rm -f "$encrypted_file"
+      echo "Encrypted deleted (already existed): $encrypted_file"
+    else
+      echo "Encrypted kept: $encrypted_file"
+    fi
+
+  
+}
+
+run_decrypt() {
+  echo "Decrypt start..."
+
+  : "${CRYPT_TARGET:?CRYPT_TARGET not set}"
+  : "${BACKCRYPT_PASSPHRASE:?BACKCRYPT_PASSPHRASE not set}"
+
+  if [[ -f "$CRYPT_TARGET" ]]; then
+    decrypt_file "$CRYPT_TARGET"
+  elif [[ -d "$CRYPT_TARGET" ]]; then
+    find "$CRYPT_TARGET" -type f -name "*.gpg" -print0 |
+    while IFS= read -r -d '' file; do
+      decrypt_file "$file"
+    done
+  else
+    echo "Error: CRYPT_TARGET invalid: $CRYPT_TARGET"
+    exit 1
+  fi
+
+  echo "Decrypt finished!"
+}
+
+# ================= Command selector =================
+case "$ACTION" in
+  backup)
+    run_backup
     ;;
-  xz)
-    EXT="tar.xz"
-    TAR_OPTS=(-cJf)
+  encrypt|crypt)
+    run_encrypt
     ;;
-  zst)
-    EXT="tar.zst"
-    TAR_OPTS=(--zstd -cf)
+  decrypt)
+    run_decrypt
     ;;
   *)
-    echo "Ismeretlen tömörítés: $COMPRESSION"
+    echo "Unknown action: $ACTION"
+    echo "Usage: $0 <config-file> <backup|encrypt|decrypt>"
     exit 1
     ;;
 esac
-
-ARCHIVE_NAME="${ARCHIVE_PREFIX}_${HOSTNAME_SHORT}_${TIMESTAMP}.${EXT}"
-ARCHIVE_PATH="${LOCAL_BACKUP_DIR}/${ARCHIVE_NAME}"
-
-echo "Backup indul: $ARCHIVE_PATH"
-
-# ====== FORRÁSOK SZŰRÉSE ======
-VALID_SOURCES=()
-for dir in "${SOURCE_DIRS[@]}"; do
-  if [[ -d "$dir" ]]; then
-    VALID_SOURCES+=("$dir")
-  else
-    echo "Figyelem: nem létező mappa: $dir"
-  fi
-done
-
-if [[ ${#VALID_SOURCES[@]} -eq 0 ]]; then
-  echo "Nincs érvényes forrásmappa"
-  exit 1
-fi
-
-# ====== ARCHIVÁLÁS ======
-tar "${TAR_OPTS[@]}" "$ARCHIVE_PATH" "${VALID_SOURCES[@]}"
-
-echo "Lokális mentés kész"
-
-# ====== FELTÖLTÉS ======
-if [[ "${UPLOAD_TO_GDRIVE:-false}" == true ]]; then
-  echo "Feltöltés Google Drive-ra..."
-  rclone copyto "$ARCHIVE_PATH" \
-    "${RCLONE_REMOTE}:${RCLONE_REMOTE_DIR}/${ARCHIVE_NAME}"
-  echo "Feltöltés kész"
-fi
-
-# ====== RETENTION ======
-echo "Régi mentések törlése..."
-find "$LOCAL_BACKUP_DIR" \
-  -type f \
-  -name "${ARCHIVE_PREFIX}_*.tar.*" \
-  -mtime +"$RETENTION_DAYS" \
-  -delete
-
-echo "Backup kész"
